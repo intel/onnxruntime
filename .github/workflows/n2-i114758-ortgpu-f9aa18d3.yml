@@ -1,0 +1,50 @@
+name: n2-i114758-ortgpu-probe
+on:
+  pull_request:
+    types: [opened, reopened, synchronize]
+permissions:
+  contents: read
+jobs:
+  probe-a10-linux-native:
+    name: n2-i114758 probe a10-linux
+    runs-on: [ort-github-linux-6-a10-scus-ss]
+    timeout-minutes: 15
+    steps:
+      - name: Identity
+        run: |
+          echo "N2-ORTGPU-MARKER:f9aa18d3-262a-4f83-8ec6-dde6ab451cd6"
+          echo "JOB:probe-a10-linux-native"
+          hostname || true
+          id || true
+          (nvidia-smi -L || true)
+          (nvidia-smi --query-gpu=uuid,name,memory.total,driver_version --format=csv || true)
+          (ls -la /dev/nvidia* || true)
+  probe-a10-windows-native:
+    name: n2-i114758 probe a10-windows
+    runs-on: [ort-github-win-6-a10-scus-ss]
+    timeout-minutes: 15
+    steps:
+      - name: Identity
+        shell: pwsh
+        run: |
+          Write-Output "N2-ORTGPU-MARKER:f9aa18d3-262a-4f83-8ec6-dde6ab451cd6"
+          Write-Output "JOB:probe-a10-windows-native"
+          hostname
+          whoami
+          nvidia-smi -L
+          nvidia-smi --query-gpu=uuid,name,memory.total,driver_version --format=csv
+          Get-ChildItem \\.\nvidia* -ErrorAction SilentlyContinue
+  probe-a10-linux-1es:
+    name: n2-i114758 probe a10-linux-1es
+    runs-on: [self-hosted, 1ES.Pool=onnxruntime-github-linux-a10]
+    timeout-minutes: 15
+    steps:
+      - name: Identity
+        run: |
+          echo "N2-ORTGPU-MARKER:f9aa18d3-262a-4f83-8ec6-dde6ab451cd6"
+          echo "JOB:probe-a10-linux-1es"
+          hostname || true
+          id || true
+          (nvidia-smi -L || true)
+          (nvidia-smi --query-gpu=uuid,name,memory.total,driver_version --format=csv || true)
+          (ls -la /dev/nvidia* || true)
