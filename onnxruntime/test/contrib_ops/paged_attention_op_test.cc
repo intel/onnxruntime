@@ -356,6 +356,25 @@ bool IsMalformedTreeRow(const std::vector<int32_t>& tree_parent_ids, int start, 
   return false;
 }
 
+// Mirrors tree_verify::ValidateTreeParentIdsHost for one sequence. An eager run rejects such a sequence; CUDA graph
+// replay instead writes NaN to its output rows and leaves its KV cache unchanged.
+bool IsMalformedTreeRow(const std::vector<int32_t>& tree_parent_ids, int start, int seq_len) {
+  if (seq_len <= 0) {
+    return false;
+  }
+  const bool linear = tree_parent_ids[start] == -2;
+  if (!linear && seq_len > 32) {
+    return true;
+  }
+  for (int t = 0; t < seq_len; ++t) {
+    const int32_t parent = tree_parent_ids[start + t];
+    if (linear ? parent != -2 : (parent < -1 || parent >= t)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 void RunIoBindingCase(std::unique_ptr<IExecutionProvider> execution_provider,
                       const char* provider_type,
                       bool alias_cache_outputs,
