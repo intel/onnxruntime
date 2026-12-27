@@ -79,6 +79,8 @@ class MatMulNBitsMlpDecodeProgram final : public Program<MatMulNBitsMlpDecodePro
         acc_f32_(acc_f32) {}
 
   Status GenerateShaderCode(ShaderHelper& shader) const override {
+    const ShaderVariableHelper* gate_bias = nullptr;
+    const ShaderVariableHelper* up_bias = nullptr;
     const auto& a = shader.AddInput("input_a", ShaderUsage::UseValueTypeAlias | ShaderUsage::UseElementTypeAlias);
     const auto* skip = has_skip_input_ ? &shader.AddInput("skip", ShaderUsage::UseValueTypeAlias | ShaderUsage::UseElementTypeAlias) : nullptr;
     const auto* norm_scale = has_norm_input_ ? &shader.AddInput("norm_scale", ShaderUsage::UseValueTypeAlias) : nullptr;
@@ -87,10 +89,10 @@ class MatMulNBitsMlpDecodeProgram final : public Program<MatMulNBitsMlpDecodePro
     const auto& up_b = shader.AddInput("up_b");
     const auto& up_scales_b = shader.AddInput("up_scales_b");
     if (has_gate_bias_) {
-      shader.AddInput("gate_bias", ShaderUsage::UseUniform);
+      gate_bias = &shader.AddInput("gate_bias", ShaderUsage::UseUniform);
     }
     if (has_up_bias_) {
-      shader.AddInput("up_bias", ShaderUsage::UseUniform);
+      up_bias = &shader.AddInput("up_bias", ShaderUsage::UseUniform);
     }
     const auto& output = shader.AddOutput("output",
                                           ShaderUsage::UseElementTypeAlias);
@@ -130,12 +132,14 @@ class MatMulNBitsMlpDecodeProgram final : public Program<MatMulNBitsMlpDecodePro
                                WGSL_TEMPLATE_PARAMETER(tile_size_k_vec, tile_size_k_vec),
                                WGSL_TEMPLATE_VARIABLE(a, a),
                                WGSL_TEMPLATE_VARIABLE(gate_b, gate_b),
+                               WGSL_TEMPLATE_OPTIONAL_VARIABLE(gate_bias, gate_bias),
                                WGSL_TEMPLATE_VARIABLE(gate_scales_b, gate_scales_b),
                                WGSL_TEMPLATE_OPTIONAL_VARIABLE(input_skip_bias_sum, input_skip_bias_sum),
                                WGSL_TEMPLATE_OPTIONAL_VARIABLE(norm_scale, norm_scale),
                                WGSL_TEMPLATE_VARIABLE(output, output),
                                WGSL_TEMPLATE_OPTIONAL_VARIABLE(skip, skip),
                                WGSL_TEMPLATE_VARIABLE(up_b, up_b),
+                               WGSL_TEMPLATE_OPTIONAL_VARIABLE(up_bias, up_bias),
                                WGSL_TEMPLATE_VARIABLE(up_scales_b, up_scales_b));
   }
 
@@ -679,26 +683,12 @@ class MatMulNBitsQLoRAMlp final : public MatMulNBitsMlp {
           context, {{component_type, wgpu::SubgroupMatrixComponentType::F32, 8, 8, 8, 32, false}});
       // The batched shader needs seven storage buffers; WebGPU guarantees eight.
       if (down_config.has_value()) {
-        ORT_RETURN_IF_ERROR(ValidateQLoRABaseWeights(context.Input<Tensor>(3), context.Input<Tensor>(4), K_, N_));
-        ORT_RETURN_IF_ERROR(ValidateQLoRABaseWeights(context.Input<Tensor>(6), context.Input<Tensor>(7), K_, N_));
-        const TensorShape up_scale_shape{N_, 1};
-        ORT_RETURN_IF_NOT(context.Input<Tensor>(12)->Shape() == up_scale_shape &&
-                              context.Input<Tensor>(16)->Shape() == up_scale_shape,
-                          "Invalid adapter scales shape.");
         ORT_RETURN_IF_ERROR(ApplyBatchedSubgroupMatrixQLoRADown(
             projection_input,
             context.Input<Tensor>(9), context.Input<Tensor>(10), &t_gate,
             context.Input<Tensor>(13), context.Input<Tensor>(14), &t_up,
             nullptr, nullptr, nullptr,
             rows, 32, narrow<uint32_t>(K_), *down_config, context));
-        ORT_RETURN_IF_ERROR(ApplyMatMulNBits(
-            projection_input, context.Input<Tensor>(3), context.Input<Tensor>(4), nullptr, nullptr,
-            K_, N_, 32, accuracy_level_, 4, context, &gate, 0, nullptr, 0, nullptr,
-            &t_gate, gate_lora_b, nullptr, nullptr, context.Input<Tensor>(12)));
-        ORT_RETURN_IF_ERROR(ApplyMatMulNBits(
-            projection_input, context.Input<Tensor>(6), context.Input<Tensor>(7), nullptr, nullptr,
-            K_, N_, 32, accuracy_level_, 4, context, &up, 0, nullptr, 0, nullptr,
-            &t_up, up_lora_b, nullptr, nullptr, context.Input<Tensor>(16)));
         down_projections_applied = true;
       } else if (CanApplyDP4AMatrixMatMulNBits(context, accuracy_level_, 32, 32, narrow<uint32_t>(K_),
                                                8, GetMaxComponents(narrow<uint32_t>(K_)), m, false, &t_gate)) {
@@ -709,15 +699,18 @@ class MatMulNBitsQLoRAMlp final : public MatMulNBitsMlp {
             context.Input<Tensor>(9), context.Input<Tensor>(10), &t_gate,
             context.Input<Tensor>(13), context.Input<Tensor>(14), &t_up,
             rows, narrow<uint32_t>(K_)));
+        down_projections_applied = true;
+      }
+      if (down_projections_applied) {
+        auto* packed_input = down_config ? nullptr : &packed_subgroup_input;
         ORT_RETURN_IF_ERROR(ApplyMatMulNBitsQLoRAUpWithT(
             projection_input, context.Input<Tensor>(3), context.Input<Tensor>(4),
             gate_lora_b, context.Input<Tensor>(12), &t_gate,
-            K_, N_, accuracy_level_, context, &gate, shared_quantized_x, &packed_subgroup_input));
+            K_, N_, accuracy_level_, context, &gate, shared_quantized_x, packed_input));
         ORT_RETURN_IF_ERROR(ApplyMatMulNBitsQLoRAUpWithT(
             projection_input, context.Input<Tensor>(6), context.Input<Tensor>(7),
             up_lora_b, context.Input<Tensor>(16), &t_up,
-            K_, N_, accuracy_level_, context, &up, shared_quantized_x, &packed_subgroup_input));
-        down_projections_applied = true;
+            K_, N_, accuracy_level_, context, &up, shared_quantized_x, packed_input));
       }
     }
     if (!down_projections_applied) {
